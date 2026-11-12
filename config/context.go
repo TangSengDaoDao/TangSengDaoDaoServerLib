@@ -122,7 +122,12 @@ func (c *Context) Cache() cache.Cache {
 // 认证中间件
 func (c *Context) AuthMiddleware(r *wkhttp.WKHttp) wkhttp.HandlerFunc {
 
-	return r.AuthMiddleware(c.Cache(), c.cfg.Cache.TokenCachePrefix)
+	return r.AuthMiddlewareWithValidator(c.Cache(), c.cfg.Cache.TokenCachePrefix, "", c.validatePrivilegedToken)
+}
+
+// AuthMiddlewareWithVisitors must only be used on visitor-facing routes.
+func (c *Context) AuthMiddlewareWithVisitors(r *wkhttp.WKHttp) wkhttp.HandlerFunc {
+	return r.AuthMiddlewareWithValidator(c.Cache(), c.cfg.Cache.TokenCachePrefix, c.cfg.VisitorUIDPrefix, c.validatePrivilegedToken)
 }
 
 // GetRedisConn GetRedisConn

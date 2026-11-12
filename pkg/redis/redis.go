@@ -41,6 +41,24 @@ func (rc *Conn) SetAndExpire(key string, value interface{}, expire time.Duration
 	return rc.client.Set(key, value, expire).Err()
 }
 
+// CompareAndSetPreservingTTL never recreates expired/deleted credentials or extends their lifetime.
+func (rc *Conn) CompareAndSetPreservingTTL(key, previous, value string, maxTTL time.Duration) (bool, error) {
+	if maxTTL.Milliseconds() <= 0 {
+		return false, errors.New("token expiration must be positive")
+	}
+	result, err := rc.client.Eval(`
+		if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
+		local ttl = redis.call('PTTL', KEYS[1])
+		if ttl == -2 or ttl == 0 then return 0 end
+		local cap = tonumber(ARGV[3])
+		if ttl == -1 or ttl > cap then ttl = cap end
+		if ttl < 1 then return 0 end
+		redis.call('SET', KEYS[1], ARGV[2], 'PX', ttl)
+		return 1
+	`, []string{key}, previous, value, maxTTL.Milliseconds()).Int64()
+	return result == 1, err
+}
+
 // SetNXAndExpire 仅当 key 不存在时设置值和有效期，整个操作是原子的。
 func (rc *Conn) SetNXAndExpire(key string, value interface{}, expire time.Duration) (bool, error) {
 	return rc.client.SetNX(key, value, expire).Result()

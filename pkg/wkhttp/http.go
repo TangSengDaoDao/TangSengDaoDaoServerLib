@@ -29,10 +29,21 @@ const tokenCacheInfoVersion = 1
 
 // TokenCacheInfo token缓存中的登录信息
 type TokenCacheInfo struct {
-	UID  string `json:"uid"`
-	Name string `json:"name"`
-	Role string `json:"role,omitempty"`
-	Ver  int    `json:"ver,omitempty"`
+	UID         string `json:"uid"`
+	Name        string `json:"name"`
+	Role        string `json:"role,omitempty"`
+	Ver         int    `json:"ver,omitempty"`
+	Type        string `json:"type,omitempty"`
+	AppID       string `json:"app_id,omitempty"`
+	AuthVersion string `json:"auth_version,omitempty"`
+}
+
+const TokenTypeVisitor = "visitor"
+
+// EncodeVisitorTokenCacheInfo keeps visitor credentials separate from user credentials.
+func EncodeVisitorTokenCacheInfo(uid, name, appID string) string {
+	payload, _ := json.Marshal(TokenCacheInfo{UID: uid, Name: name, Ver: tokenCacheInfoVersion, Type: TokenTypeVisitor, AppID: appID})
+	return string(payload)
 }
 
 // EncodeTokenCacheInfo 将登录信息编码为JSON，避免分隔符注入破坏字段语义
@@ -49,7 +60,13 @@ func EncodeTokenCacheInfo(uid, name, role string) string {
 	return string(payload)
 }
 
-// ParseTokenCacheInfo 解析token缓存信息，兼容历史分隔符格式
+// EncodeUserTokenCacheInfo binds privileged credentials to the account's session version.
+func EncodeUserTokenCacheInfo(uid, name, role, authVersion string) string {
+	payload, _ := json.Marshal(TokenCacheInfo{UID: uid, Name: name, Role: role, Ver: tokenCacheInfoVersion, AuthVersion: authVersion})
+	return string(payload)
+}
+
+// ParseTokenCacheInfo only accepts structured credentials; legacy credentials must log in again.
 func ParseTokenCacheInfo(raw string) (*TokenCacheInfo, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -62,17 +79,7 @@ func ParseTokenCacheInfo(raw string) (*TokenCacheInfo, error) {
 		}
 		return &info, nil
 	}
-	parts := strings.Split(raw, "@")
-	if len(parts) < 2 || strings.TrimSpace(parts[0]) == "" {
-		return nil, errors.New("token有误")
-	}
-	if len(parts) > 2 {
-		return nil, errors.New("旧版token已失效，请重新登录")
-	}
-	return &TokenCacheInfo{
-		UID:  parts[0],
-		Name: parts[1],
-	}, nil
+	return nil, errors.New("旧版token已失效，请重新登录")
 }
 
 // GetLoginTokenInfo 获取登录token信息
@@ -311,6 +318,20 @@ func (l *WKHttp) handlersToGinHandleFuncs(handlers []HandlerFunc) []gin.HandlerF
 
 // AuthMiddleware 认证中间件
 func (l *WKHttp) AuthMiddleware(cache cache.Cache, tokenPrefix string) HandlerFunc {
+	return l.authMiddleware(cache, tokenPrefix, "", nil)
+}
+
+// AuthMiddlewareWithValidator checks account state before any protected handler runs.
+func (l *WKHttp) AuthMiddlewareWithValidator(cache cache.Cache, tokenPrefix, visitorUIDPrefix string, validate func(*TokenCacheInfo) error) HandlerFunc {
+	return l.authMiddleware(cache, tokenPrefix, visitorUIDPrefix, validate)
+}
+
+// AuthMiddlewareWithVisitors is only for endpoints explicitly serving visitors.
+func (l *WKHttp) AuthMiddlewareWithVisitors(cache cache.Cache, tokenPrefix, visitorUIDPrefix string) HandlerFunc {
+	return l.authMiddleware(cache, tokenPrefix, visitorUIDPrefix, nil)
+}
+
+func (l *WKHttp) authMiddleware(cache cache.Cache, tokenPrefix, visitorUIDPrefix string, validate func(*TokenCacheInfo) error) HandlerFunc {
 
 	return func(c *Context) {
 		token := c.GetHeader("token")
@@ -326,6 +347,25 @@ func (l *WKHttp) AuthMiddleware(cache cache.Cache, tokenPrefix string) HandlerFu
 				"msg": "请先登录！",
 			})
 			return
+		}
+		if tokenInfo.Type != "" {
+			appID := c.Param("app_id")
+			if appID == "" {
+				appID = c.GetAppID()
+			}
+			if tokenInfo.Type != TokenTypeVisitor || visitorUIDPrefix == "" ||
+				!strings.HasPrefix(tokenInfo.UID, visitorUIDPrefix) || tokenInfo.Role != "" ||
+				appID == "" || tokenInfo.AppID != appID ||
+				(c.GetAppID() != "" && c.GetAppID() != appID) {
+				c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"msg": "当前凭证无权访问此接口"})
+				return
+			}
+		}
+		if validate != nil {
+			if err := validate(tokenInfo); err != nil {
+				c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"msg": "登录凭证已失效，请重新登录"})
+				return
+			}
 		}
 		c.Set("uid", tokenInfo.UID)
 		c.Set("name", tokenInfo.Name)
